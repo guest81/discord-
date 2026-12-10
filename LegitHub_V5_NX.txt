@@ -2906,5 +2906,3 @@ CreateActionButton(ConfigPage, "Reset Saved Config", Theme.Danger, function()
     end)
     pcall(Notify, "Config deleted. Restart script to apply.")
 end)
-
-print("[LEGIT HUB V5 + NX] loaded — AntiAnim / VehicleNX / CarFling / FastFist")
