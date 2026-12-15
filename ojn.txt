@@ -3,7 +3,18 @@ pcall(function()
     local core = game:GetService("CoreGui")
     local old = core:FindFirstChild("LegitHub")
     if old then old:Destroy() end
+    local oldOverlay = core:FindFirstChild("LegitHubOverlay")
+    if oldOverlay then oldOverlay:Destroy() end
 end)
+pcall(function()
+    if getgenv and getgenv().LH_OverlayGui then
+        getgenv().LH_OverlayGui:Destroy()
+        getgenv().LH_OverlayGui = nil
+    end
+end)
+for _, stepName in ipairs({"LH_Aim", "LH_ESP", "LH_Silent", "LH_Bags"}) do
+    pcall(function() game:GetService("RunService"):UnbindFromRenderStep(stepName) end)
+end
 -- destroy any leftover drawings from previous runs (best effort)
 pcall(function()
     if getgenv and getgenv().LH_Drawings then
@@ -24,16 +35,151 @@ local Camera = workspace.CurrentCamera
 local LocalPlayer = Players.LocalPlayer
 local GuiService = game:GetService("GuiService")
 
+-- ═══ OVERLAY (replaces the executor Drawing API) ═══
+-- Boxes, texts and circles are Frames/TextLabels inside one ScreenGui with IgnoreGuiInset = true
+-- and ScreenInsets = None, so its pixel space is the viewport space that
+-- Camera:WorldToViewportPoint returns. A scale factor covers any gui-vs-viewport size difference.
+_G.LH_Overlay = (function()
+    local OverlayGui = Instance.new("ScreenGui")
+    OverlayGui.Name = "LegitHubOverlay"
+    OverlayGui.ResetOnSpawn = false
+    OverlayGui.IgnoreGuiInset = true
+    OverlayGui.DisplayOrder = 998
+    OverlayGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    pcall(function() OverlayGui.ScreenInsets = Enum.ScreenInsets.None end)
+    local okParent = pcall(function() OverlayGui.Parent = game:GetService("CoreGui") end)
+    if not okParent or not OverlayGui.Parent then
+        pcall(function() OverlayGui.Parent = (gethui and gethui()) or LocalPlayer:WaitForChild("PlayerGui") end)
+    end
+    if getgenv then getgenv().LH_OverlayGui = OverlayGui end
+
+    local function overlayScale()
+        local cam = workspace.CurrentCamera
+        local vs = cam and cam.ViewportSize
+        local abs = OverlayGui.AbsoluteSize
+        if not vs or vs.X <= 0 or vs.Y <= 0 or abs.X <= 0 or abs.Y <= 0 then return 1, 1 end
+        return abs.X / vs.X, abs.Y / vs.Y
+    end
+
+    local api = { Gui = OverlayGui }
+
+    function api.new(class)
+        local isText = class == "Text"
+        local isCircle = class == "Circle"
+        local state = {
+            Visible = false, Color = Color3.new(1, 1, 1), Transparency = 1, Thickness = 1,
+            Filled = false, Position = Vector2.new(0, 0), Radius = 0, Text = "",
+            Center = false, Outline = false, NumSides = 64,
+            Size = isText and 13 or Vector2.new(0, 0),
+        }
+        local inst, stroke
+        if isText then
+            inst = Instance.new("TextLabel")
+            inst.BackgroundTransparency = 1
+            inst.BorderSizePixel = 0
+            inst.AutomaticSize = Enum.AutomaticSize.XY
+            inst.Size = UDim2.fromOffset(0, 0)
+            inst.Font = Enum.Font.GothamMedium
+            inst.TextXAlignment = Enum.TextXAlignment.Left
+            inst.TextYAlignment = Enum.TextYAlignment.Top
+            inst.TextStrokeColor3 = Color3.new(0, 0, 0)
+        else
+            inst = Instance.new("Frame")
+            inst.BorderSizePixel = 0
+            inst.BackgroundTransparency = 1
+            stroke = Instance.new("UIStroke")
+            stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+            stroke.Parent = inst
+            if isCircle then
+                inst.AnchorPoint = Vector2.new(0.5, 0.5)
+                local corner = Instance.new("UICorner")
+                corner.CornerRadius = UDim.new(1, 0)
+                corner.Parent = inst
+            end
+        end
+        inst.Visible = false
+        inst.Parent = OverlayGui
+
+        local function geometry()
+            local sx, sy = overlayScale()
+            local p = state.Position
+            if isText then
+                inst.AnchorPoint = state.Center and Vector2.new(0.5, 0) or Vector2.new(0, 0)
+                inst.Position = UDim2.fromOffset(p.X * sx, p.Y * sy)
+            elseif isCircle then
+                local d = math.max(state.Radius, 0) * 2 * sx
+                inst.Size = UDim2.fromOffset(d, d)
+                inst.Position = UDim2.fromOffset(p.X * sx, p.Y * sy)
+            else
+                local s = state.Size
+                inst.Size = UDim2.fromOffset(s.X * sx, s.Y * sy)
+                inst.Position = UDim2.fromOffset(p.X * sx, p.Y * sy)
+            end
+        end
+
+        local function style()
+            local alpha = 1 - math.clamp(state.Transparency, 0, 1) -- Drawing: 1 = opaque, GUI: 0 = opaque
+            if isText then
+                inst.Text = tostring(state.Text)
+                if type(state.Size) == "number" then inst.TextSize = state.Size end
+                inst.TextColor3 = state.Color
+                inst.TextTransparency = alpha
+                inst.TextStrokeTransparency = state.Outline and alpha or 1
+                inst.TextXAlignment = state.Center and Enum.TextXAlignment.Center or Enum.TextXAlignment.Left
+            else
+                stroke.Color = state.Color
+                stroke.Thickness = state.Thickness
+                stroke.Transparency = alpha
+                stroke.Enabled = (not state.Filled) and state.Thickness > 0
+                inst.BackgroundColor3 = state.Color
+                inst.BackgroundTransparency = state.Filled and alpha or 1
+            end
+        end
+
+        local proxy = {}
+        setmetatable(proxy, {
+            __index = function(_, k)
+                if k == "Remove" or k == "Destroy" then
+                    return function() pcall(function() inst:Destroy() end) end
+                end
+                return state[k]
+            end,
+            __newindex = function(_, k, v)
+                if state[k] == v then return end
+                state[k] = v
+                if k == "Visible" then
+                    inst.Visible = v and true or false
+                    if v then geometry(); style() end
+                elseif state.Visible then
+                    if k == "Position" or k == "Radius" then
+                        geometry()
+                    elseif k == "Size" then
+                        geometry()
+                        if isText then style() end
+                    elseif k == "Center" then
+                        geometry(); style()
+                    else
+                        style()
+                    end
+                end
+            end,
+        })
+        return proxy
+    end
+    return api
+end)()
+
+-- Center of the camera view in viewport space. No GUI inset is added: WorldToViewportPoint
+-- is already measured from the top-left corner of the viewport.
 local function GetScreenCenter()
     local cam = workspace.CurrentCamera
     if not cam then return Vector2.new(0, 0) end
     local vs = cam.ViewportSize
-    local inset = GuiService:GetGuiInset()
-    return Vector2.new(vs.X * 0.5, vs.Y * 0.5 + inset.Y * 0.5)
+    return Vector2.new(vs.X * 0.5, vs.Y * 0.5)
 end
 
-local CONFIG_FILE = "LegitHub_Config2.json"
-local CONFIG_VERSION = 7
+local CONFIG_FILE = "LegitHub_Config3.json"
+local CONFIG_VERSION = 8
 
 local Settings = {
     ConfigVersion = CONFIG_VERSION,
@@ -141,6 +287,9 @@ end
 end
 
 LoadSettings()
+-- a saved config must never shift the FOV circles away from the screen center
+Settings.Aim.FOVX = 0
+Settings.Aim.FOVY = 0
 
 local FriendCache = {}
 local function UpdateFriendStatus(player)
@@ -331,6 +480,10 @@ CloseBtn.MouseButton1Click:Connect(function()
             getgenv().LH_Drawings = nil
         end
     end)
+    for _, stepName in ipairs({"LH_Aim", "LH_ESP", "LH_Silent", "LH_Bags"}) do
+        pcall(function() RunService:UnbindFromRenderStep(stepName) end)
+    end
+    pcall(function() _G.LH_Overlay.Gui:Destroy() end)
     ScreenGui:Destroy()
 end)
 
@@ -880,7 +1033,7 @@ end
 -- ═══ ESP ═══
 local Drawings = {}
 local function CreateDrawing(class, props)
-    local d = Drawing.new(class)
+    local d = _G.LH_Overlay.new(class)
     for k, v in pairs(props) do d[k] = v end
     if getgenv then
         getgenv().LH_Drawings = getgenv().LH_Drawings or {}
@@ -912,7 +1065,8 @@ for _, p in ipairs(Players:GetPlayers()) do AddESP(p) end
 Players.PlayerAdded:Connect(AddESP)
 Players.PlayerRemoving:Connect(RemoveESP)
 
-RunService.RenderStepped:Connect(function()
+RunService:BindToRenderStep("LH_ESP", Enum.RenderPriority.Camera.Value + 2, function()
+    Camera = workspace.CurrentCamera
     local camPos = Camera.CFrame.Position
     local maxDist = Settings.ESP.DistanceMax
     local wallCheck = Settings.ESP.WallCheck
@@ -939,13 +1093,13 @@ RunService.RenderStepped:Connect(function()
         -- accurate + stable box for R6/R15/custom
         local headPos = head.Position
         local rootPos = hrp.Position
-        local topY = headPos.Y + 0.7
+        local topY = headPos.Y + head.Size.Y * 0.5 + 0.05
         local bottomY = rootPos.Y - 3.0
         -- use actual feet if available
         local leftFoot = char:FindFirstChild("LeftFoot") or char:FindFirstChild("Left Leg")
         local rightFoot = char:FindFirstChild("RightFoot") or char:FindFirstChild("Right Leg")
         if leftFoot and rightFoot then
-            bottomY = math.min(leftFoot.Position.Y, rightFoot.Position.Y) - 0.3
+            bottomY = math.min(leftFoot.Position.Y - leftFoot.Size.Y * 0.5, rightFoot.Position.Y - rightFoot.Size.Y * 0.5) - 0.05
         elseif hum.HipHeight and hum.HipHeight > 0 then
             bottomY = rootPos.Y - (hum.HipHeight + 1.3)
         end
@@ -1005,7 +1159,7 @@ RunService.RenderStepped:Connect(function()
             d.Tool.Visible = false
         end
     end
-end)
+end) -- bound above the camera priority so the boxes use this frame's final camera CFrame
 
 -- ═══ AIMBOT ═══
 local FOVCircle = CreateDrawing("Circle", {Thickness=1, Color=Settings.Colors.AimFOV, Filled=false})
@@ -1040,7 +1194,8 @@ local function GetClosestPlayer()
     return closest
 end
 
-RunService.RenderStepped:Connect(function()
+RunService:BindToRenderStep("LH_Aim", Enum.RenderPriority.Camera.Value + 1, function()
+    Camera = workspace.CurrentCamera
     FOVCircle.Position = GetFOVCenter()
     FOVCircle.Radius = Settings.Aim.FOV
     FOVCircle.Color = Settings.Colors.AimFOV
@@ -1063,6 +1218,8 @@ end)
 -- ═══ SILENT AIM (النسخة القديمة) ═══
 local SilentFOVCircle = CreateDrawing("Circle", {Thickness=1, Color=Settings.Colors.SilentFOV, Filled=false, Transparency=0.3})
 local SilentDot = CreateDrawing("Circle", {Thickness=0, Radius=3, Color=Settings.Colors.SilentDot, Filled=true, Visible=false})
+-- set getgenv().LH_DebugCenter = true to show a green dot at the exact center of the camera view
+_G.LH_Overlay.debugDot = CreateDrawing("Circle", {Thickness=0, Radius=2, Color=Color3.fromRGB(0, 255, 0), Filled=true, Visible=false})
 
 local silentRayParams = RaycastParams.new()
 silentRayParams.FilterType = Enum.RaycastFilterType.Exclude
@@ -1109,9 +1266,11 @@ local function SilentAimPoint(part, origin, speed)
     return pos
 end
 
-RunService.RenderStepped:Connect(function()
+RunService:BindToRenderStep("LH_Silent", Enum.RenderPriority.Camera.Value + 3, function()
     Camera = workspace.CurrentCamera
     local center = GetScreenCenter()
+    _G.LH_Overlay.debugDot.Position = center
+    _G.LH_Overlay.debugDot.Visible = (getgenv and getgenv().LH_DebugCenter == true) or false
     SilentFOVCircle.Position = center
     SilentFOVCircle.Radius = Settings.SilentAim.FOV
     SilentFOVCircle.Color = Settings.Colors.SilentFOV
@@ -1203,7 +1362,7 @@ local function RefreshBagList()
     for _, entry in ipairs(BagObjects) do
         if not BagDrawings[entry.Bag] then
             local ok, dr = pcall(function()
-                local t = Drawing.new("Text")
+                local t = _G.LH_Overlay.new("Text")
                 t.Size = 11; t.Center = true; t.Outline = true
                 t.Color = Settings.Colors.Loot; t.Visible = false
                 return t
@@ -1221,7 +1380,8 @@ local function RefreshBagList()
     end
     if _G.LH_BagListRefresh then pcall(_G.LH_BagListRefresh) end
 end
-RunService.RenderStepped:Connect(function()
+RunService:BindToRenderStep("LH_Bags", Enum.RenderPriority.Camera.Value + 4, function()
+    Camera = workspace.CurrentCamera
     if not Settings.Loot.BagESP then
         for _, dr in pairs(BagDrawings) do dr.Visible = false end
         return
