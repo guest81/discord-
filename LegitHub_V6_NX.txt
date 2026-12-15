@@ -2964,5 +2964,3 @@ CreateActionButton(ConfigPage, "Reset Saved Config", Theme.Danger, function()
     end)
     pcall(Notify, "Config deleted. Restart script to apply.")
 end)
-
-print("[LEGIT HUB V6 + NX] loaded — ESP fix / Silent FOV lock / Apply held")
