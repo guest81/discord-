@@ -204,8 +204,8 @@ local function GetScreenCenter()
     return Vector2.new(vs.X * 0.5, vs.Y * 0.5)
 end
 
-local CONFIG_FILE = "LegitHub_Config2.json"
-local CONFIG_VERSION = 7
+local CONFIG_FILE = "LegitHub_Config8.json"
+local CONFIG_VERSION = 9
 
 local Settings = {
     ConfigVersion = CONFIG_VERSION,
